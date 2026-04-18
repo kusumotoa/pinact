@@ -33,10 +33,39 @@
         "separator": {
           "type": "string",
           "description": "Separator between version and tag comment. Default is ' # '"
+        },
+        "custom_patterns": {
+          "items": {
+            "$ref": "#/$defs/CustomPattern"
+          },
+          "type": "array",
+          "description": "Custom regex patterns for non-GitHub-Actions file formats. Useful for YAML files such as apm.yml that reference owner/repo via a separator other than '@'."
         }
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "CustomPattern": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Identifier used in logs and ignore rules"
+        },
+        "regex": {
+          "type": "string",
+          "description": "Go regexp pattern with named groups (prefix"
+        },
+        "separator": {
+          "type": "string",
+          "description": "Separator between name and version in the matched line (e.g. '#' for apm.yml). Default '@'."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "regex"
+      ]
     },
     "File": {
       "properties": {

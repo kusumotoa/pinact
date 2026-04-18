@@ -31,15 +31,17 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				Version:                 "8e5e7e5ab8b370d6c329ec480221332ada57f0ab",
 				VersionCommentSeparator: " # ",
 				VersionComment:          "v3",
+				Separator:               "@",
 			},
 		},
 		{
 			name: "checkout v2",
 			line: "  uses: actions/checkout@v2",
 			exp: &Action{
-				Uses:    "  uses: ",
-				Name:    "actions/checkout",
-				Version: "v2",
+				Uses:      "  uses: ",
+				Name:      "actions/checkout",
+				Version:   "v2",
+				Separator: "@",
 			},
 		},
 		{
@@ -52,6 +54,7 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				VersionCommentSeparator: " # ",
 				VersionComment:          "v3",
 				Quote:                   "'",
+				Separator:               "@",
 			},
 		},
 		{
@@ -64,6 +67,7 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				VersionCommentSeparator: " # ",
 				VersionComment:          "v3",
 				Quote:                   `"`,
+				Separator:               "@",
 			},
 		},
 		{
@@ -75,6 +79,7 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				Version:        "v2",
 				VersionComment: "",
 				Quote:          `'`,
+				Separator:      "@",
 			},
 		},
 		{
@@ -86,6 +91,7 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				Version:        "v2",
 				VersionComment: "",
 				Quote:          `"`,
+				Separator:      "@",
 			},
 		},
 		{
@@ -98,6 +104,7 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 				VersionCommentSeparator: " # tag=",
 				VersionComment:          "v3",
 				Quote:                   "",
+				Separator:               "@",
 			},
 		},
 	}
@@ -105,6 +112,87 @@ func Test_parseAction(t *testing.T) { //nolint:funlen
 		t.Run(d.name, func(t *testing.T) {
 			t.Parallel()
 			act := parseAction(d.line)
+			if diff := cmp.Diff(d.exp, act); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+// Test_parseActionWithPatterns exercises the custom-pattern fallback using a
+// generic "- owner/repo/path#ref # comment" format (e.g. apm.yml-style lists).
+func Test_parseActionWithPatterns(t *testing.T) { //nolint:funlen
+	t.Parallel()
+	customPattern := &config.CustomPattern{
+		Name:      "hash-separator",
+		Separator: "#",
+		Regex: `^(?P<prefix> *- +)(?P<quote>['"]?)(?P<name>[^@\s#'"]+)#(?P<version>[^ '"]+)['"]?` +
+			`(?:(?P<comment_sep> +# +)(?P<comment>v?\d+[^ ]*)(?P<suffix>.*))?`,
+	}
+	if err := customPattern.Init(); err != nil {
+		t.Fatal(err)
+	}
+	patterns := []*config.CustomPattern{customPattern}
+
+	data := []struct {
+		name string
+		line string
+		exp  *Action
+	}{
+		{
+			name: "hash separator with tag comment",
+			line: "    - example-owner/example-repo/subpath#0123456789abcdef0123456789abcdef01234567 # v1.0.0",
+			exp: &Action{
+				Uses:                    "    - ",
+				Name:                    "example-owner/example-repo/subpath",
+				Version:                 "0123456789abcdef0123456789abcdef01234567",
+				VersionCommentSeparator: " # ",
+				VersionComment:          "v1.0.0",
+				Separator:               "#",
+			},
+		},
+		{
+			name: "hash separator sha only",
+			line: "    - example-owner/example-repo#0123456789abcdef0123456789abcdef01234567",
+			exp: &Action{
+				Uses:      "    - ",
+				Name:      "example-owner/example-repo",
+				Version:   "0123456789abcdef0123456789abcdef01234567",
+				Separator: "#",
+			},
+		},
+		{
+			name: "hash separator tag only",
+			line: "    - example-owner/example-repo#v2.5.2",
+			exp: &Action{
+				Uses:      "    - ",
+				Name:      "example-owner/example-repo",
+				Version:   "v2.5.2",
+				Separator: "#",
+			},
+		},
+		{
+			name: "default uses pattern still wins for github actions lines",
+			line: "  - uses: actions/checkout@8e5e7e5ab8b370d6c329ec480221332ada57f0ab # v3",
+			exp: &Action{
+				Uses:                    "  - uses: ",
+				Name:                    "actions/checkout",
+				Version:                 "8e5e7e5ab8b370d6c329ec480221332ada57f0ab",
+				VersionCommentSeparator: " # ",
+				VersionComment:          "v3",
+				Separator:               "@",
+			},
+		},
+		{
+			name: "unrelated",
+			line: "some random: text",
+			exp:  nil,
+		},
+	}
+	for _, d := range data {
+		t.Run(d.name, func(t *testing.T) {
+			t.Parallel()
+			act := parseActionWithPatterns(d.line, patterns)
 			if diff := cmp.Diff(d.exp, act); diff != "" {
 				t.Fatal(diff)
 			}

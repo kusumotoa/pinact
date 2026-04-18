@@ -19,11 +19,74 @@ import (
 )
 
 type Config struct {
-	Version       int             `json:"version,omitempty" jsonschema:"enum=2,enum=3"`
-	Files         []*File         `json:"files,omitempty" jsonschema:"description=Target files. If files are passed via positional command line arguments, this is ignored"`
-	IgnoreActions []*IgnoreAction `json:"ignore_actions,omitempty" yaml:"ignore_actions" jsonschema:"description=Actions and reusable workflows that pinact ignores"`
-	GHES          *GHES           `json:"ghes,omitempty" yaml:"ghes" jsonschema:"description=GitHub Enterprise Server configuration"`
-	Separator     string          `json:"separator,omitempty" jsonschema:"description=Separator between version and tag comment. Default is ' # '"`
+	Version        int              `json:"version,omitempty" jsonschema:"enum=2,enum=3"`
+	Files          []*File          `json:"files,omitempty" jsonschema:"description=Target files. If files are passed via positional command line arguments, this is ignored"`
+	IgnoreActions  []*IgnoreAction  `json:"ignore_actions,omitempty" yaml:"ignore_actions" jsonschema:"description=Actions and reusable workflows that pinact ignores"`
+	GHES           *GHES            `json:"ghes,omitempty" yaml:"ghes" jsonschema:"description=GitHub Enterprise Server configuration"`
+	Separator      string           `json:"separator,omitempty" jsonschema:"description=Separator between version and tag comment. Default is ' # '"`
+	CustomPatterns []*CustomPattern `json:"custom_patterns,omitempty" yaml:"custom_patterns" jsonschema:"description=Custom regex patterns for non-GitHub-Actions file formats. Useful for YAML files such as apm.yml that reference owner/repo via a separator other than '@'."`
+}
+
+// CustomPattern defines a user-supplied regex for parsing dependency lines
+// whose format differs from the default GitHub Actions "uses: owner/repo@ref" syntax.
+//
+// Required named capture groups:
+//   - prefix        leading whitespace and syntax before the dependency name (e.g. "    - ")
+//   - name          dependency name, typically "owner/repo" or "owner/repo/path"
+//   - version       the ref portion (commit SHA, tag, or branch)
+//
+// Optional named capture groups:
+//   - quote         surrounding quote character, if any
+//   - comment_sep   separator before a tag comment (e.g. " # ")
+//   - comment       trailing tag comment (e.g. "v1.0.0")
+//   - suffix        anything after the comment
+type CustomPattern struct {
+	Name      string `json:"name" jsonschema:"description=Identifier used in logs and ignore rules"`
+	Regex     string `json:"regex" jsonschema:"description=Go regexp pattern with named groups (prefix, name, version, ...)"`
+	Separator string `json:"separator,omitempty" jsonschema:"description=Separator between name and version in the matched line (e.g. '#' for apm.yml). Default '@'."`
+
+	compiled *regexp.Regexp
+}
+
+// Compiled returns the compiled regular expression. It is available after Init.
+func (c *CustomPattern) Compiled() *regexp.Regexp {
+	return c.compiled
+}
+
+// Sep returns the separator, defaulting to "@" when empty to match GitHub Actions.
+func (c *CustomPattern) Sep() string {
+	if c.Separator == "" {
+		return "@"
+	}
+	return c.Separator
+}
+
+// Init validates the custom pattern and compiles its regular expression.
+func (c *CustomPattern) Init() error {
+	if c.Name == "" {
+		return errors.New("custom_patterns[].name is required")
+	}
+	if c.Regex == "" {
+		return errors.New("custom_patterns[].regex is required")
+	}
+	re, err := regexp.Compile(c.Regex)
+	if err != nil {
+		return fmt.Errorf("compile custom_patterns[%s].regex: %w", c.Name, err)
+	}
+	// Ensure the required named groups exist so failures surface early rather than at runtime.
+	required := []string{"prefix", "name", "version"}
+	groups := re.SubexpNames()
+	has := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		has[g] = true
+	}
+	for _, r := range required {
+		if !has[r] {
+			return fmt.Errorf("custom_patterns[%s].regex must contain a (?P<%s>...) named group", c.Name, r)
+		}
+	}
+	c.compiled = re
+	return nil
 }
 
 type GHES struct {
@@ -302,6 +365,11 @@ func (cfg *Config) Init() error {
 	for _, ia := range cfg.IgnoreActions {
 		if err := ia.Init(cfg.Version); err != nil {
 			return fmt.Errorf("initialize ignore_action: %w", err)
+		}
+	}
+	for _, cp := range cfg.CustomPatterns {
+		if err := cp.Init(); err != nil {
+			return fmt.Errorf("initialize custom_pattern: %w", err)
 		}
 	}
 	return nil

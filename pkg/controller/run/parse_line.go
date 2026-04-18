@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/go-version"
+	"github.com/suzuki-shunsuke/pinact/v3/pkg/config"
 	"github.com/suzuki-shunsuke/pinact/v3/pkg/github"
 	"github.com/suzuki-shunsuke/slog-error/slogerr"
 )
@@ -30,6 +31,10 @@ type Action struct {
 	RepoName                string
 	Quote                   string
 	Suffix                  string
+	// Separator between Name and Version on the original line.
+	// Default is "@" for the GitHub Actions "uses:" syntax.
+	// CustomPattern entries may use a different separator (e.g. "#" for apm.yml).
+	Separator string
 }
 
 type VersionType int
@@ -61,9 +66,8 @@ func getVersionType(v string) VersionType {
 	return Other
 }
 
-// parseAction extracts action information from a YAML line.
-// It uses regular expressions to parse 'uses' statements and extract
-// action name, version, comments, and formatting details.
+// parseAction extracts action information from a YAML line using the default
+// GitHub Actions "uses: owner/repo@ref" syntax.
 func parseAction(line string) *Action {
 	matches := usesPattern.FindStringSubmatch(line)
 	if matches == nil {
@@ -77,10 +81,65 @@ func parseAction(line string) *Action {
 		VersionCommentSeparator: matches[5], // empty, " # ", " # tag="
 		VersionComment:          matches[6], // empty, v1, v3.0.0
 		Suffix:                  matches[7],
+		Separator:               "@",
+	}
+}
+
+// parseActionWithPatterns parses a line with the default "uses:" pattern first
+// and falls back to user-defined custom patterns when the default does not match.
+// The first matching pattern wins.
+func parseActionWithPatterns(line string, patterns []*config.CustomPattern) *Action {
+	if a := parseAction(line); a != nil {
+		return a
+	}
+	for _, p := range patterns {
+		if a := matchCustomPattern(line, p); a != nil {
+			return a
+		}
+	}
+	return nil
+}
+
+// matchCustomPattern applies a single CustomPattern to the line.
+// Named capture groups are used so patterns can declare only the fields they need.
+func matchCustomPattern(line string, p *config.CustomPattern) *Action {
+	re := p.Compiled()
+	if re == nil {
+		return nil
+	}
+	matches := re.FindStringSubmatch(line)
+	if matches == nil {
+		return nil
+	}
+	get := func(name string) string {
+		idx := re.SubexpIndex(name)
+		if idx < 0 || idx >= len(matches) {
+			return ""
+		}
+		return matches[idx]
+	}
+	return &Action{
+		Uses:                    get("prefix"),
+		Quote:                   get("quote"),
+		Name:                    get("name"),
+		Version:                 get("version"),
+		VersionCommentSeparator: get("comment_sep"),
+		VersionComment:          get("comment"),
+		Suffix:                  get("suffix"),
+		Separator:               p.Sep(),
 	}
 }
 
 var ErrCantPinned = errors.New("action can't be pinned")
+
+// customPatterns returns the CustomPatterns from the controller's config, or
+// nil if none are configured. Separated into a method so tests can stub it.
+func (c *Controller) customPatterns() []*config.CustomPattern {
+	if c.cfg == nil {
+		return nil
+	}
+	return c.cfg.CustomPatterns
+}
 
 // ignoreAction checks if an action should be ignored based on configuration.
 // It evaluates the action against all ignore rules in the configuration.
@@ -132,13 +191,13 @@ func (c *Controller) parseLine(ctx context.Context, logger *slog.Logger, line st
 	defer func() {
 		e = attrs.With(e)
 	}()
-	action := parseAction(line)
+	action := parseActionWithPatterns(line, c.customPatterns())
 	if action == nil {
 		logger.Debug("unmatch")
 		return "", nil
 	}
 
-	logger = attrs.Add(logger, "action", action.Name+"@"+action.Version)
+	logger = attrs.Add(logger, "action", action.Name+action.Separator+action.Version)
 
 	if c.shouldSkipAction(logger, action) {
 		return "", nil
@@ -377,7 +436,11 @@ func (c *Controller) patchLine(action *Action, version, tag string) string {
 	if sep == "" {
 		sep = c.cfg.Separator
 	}
-	return action.Uses + action.Quote + action.Name + "@" + version + action.Quote + sep + tag + action.Suffix
+	nameVersionSep := action.Separator
+	if nameVersionSep == "" {
+		nameVersionSep = "@"
+	}
+	return action.Uses + action.Quote + action.Name + nameVersionSep + version + action.Quote + sep + tag + action.Suffix
 }
 
 // getLongVersionFromSHA finds the full semantic version tag for a commit SHA.
